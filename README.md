@@ -305,11 +305,13 @@ kaiclaw/
 ├── scripts/package.sh        builds both dist zips
 ├── scripts/make_icons.py     icon generator (Pillow, dev-only)
 ├── tests/                    test_package.py, test_companion.py
-├── docs/screenshots/         chat.png, settings.png (240×320)
+├── docs/screenshots/         chat/settings/credits (240×320, .svg for GitHub)
 └── dist/                     kaiclaw.zip, kaiclaw-gerdapkg.zip
 ```
 
-![KaiClaw chat with a voice note and tool trace](docs/screenshots/chat.png)
+![KaiClaw chat: live model reply with tool trace](docs/screenshots/chat.svg)
+![KaiClaw settings: direct Cloudflare mode](docs/screenshots/settings.svg)
+![KaiClaw credits screen](docs/screenshots/credits.svg)
 
 ## Credits
 
