@@ -1,0 +1,49 @@
+# KaiClaw
+
+> A PicoClaw-like lightweight AI agent harness for KaiOS/GerdaOS feature
+> phones (Jio F90M, 240x320, keypad-first). Original code by Darshan,
+> inspired by PicoClaw (sipeed/picoclaw), not a fork; no affiliation.
+> MIT licensed.
+
+## How it works
+- Direct mode is primary (v0.2.0): the agent loop runs ON the phone in a
+  privileged packaged KaiOS app (manifest.webapp, type "privileged",
+  systemXHR + device-storage:sdcard readonly + audio-capture +
+  speech-recognition, cursor:false, ES5 +
+  XMLHttpRequest for Gecko 48) and calls Cloudflare Workers AI directly
+  via mozSystem XHR: build prompt (soul + memory summary + last ~12
+  messages), call @cf/openai/gpt-oss-20b (reasoning_effort low), execute
+  tools, feed results back, max 5 steps, visible tool trace.
+- Cloudflare Account ID + Workers-AI-scoped token are entered in Settings
+  or imported from kaiclaw.json on the SD card (see kaiclaw.example.json;
+  delete the file after import), stored only in app localStorage. The
+  shared zip contains no token. deepseek-v4.1-flash-1017 / glm-5.3 /
+  kimi-k2.x are Workers Paid-only; gpt-oss-20b/120b are free-plan.
+- Optional Python-stdlib LAN companion (companion/server.py, port 8765)
+  adds PC tools (pc.stats, web.fetch SSRF-guarded, file.list/read
+  sandboxed) and a deterministic mock model with no key. PC tools are
+  only advertised when a companion URL is configured. No shell tool.
+- Voice notes (v0.3.0, direct mode only): Voice button records via
+  mozGetUserMedia + MediaRecorder, playable bubble, transcribed by
+  @cf/openai/whisper-large-v3-turbo on the native /ai/run/ endpoint,
+  agent loop runs on the transcript, reply spoken via
+  @cf/deepgram/aura-2-en; Play voice on every reply; optional
+  speak-replies toggle. Audio is session-only, transcripts persist.
+  Platform SpeechRecognition dictation is the fallback.
+- On-phone tools: note.add/list, todo.add/list/done, memory.set/get,
+  clock.now, calc (safe parser, no eval), battery. Data in localStorage.
+
+## Install
+- Phone: dist/kaiclaw-gerdapkg.zip via GerdaPKG/OmniSD, or
+  dist/kaiclaw.zip via WebIDE. Build with: bash scripts/package.sh
+- Then Settings: import kaiclaw.json from SD card, or type Cloudflare
+  Account ID + token manually; Save + test.
+- Optional PC: python3 companion/server.py, type the printed LAN URL
+  into Settings as Companion URL.
+
+## Source layout
+- kaiclaw/ packaged app (index.html, css/app.css, js/app.js, icons/)
+- kaiclaw.example.json config-import template (placeholders only)
+- companion/server.py optional LAN companion
+- docs/PROVIDERS.md free LLM endpoints ranked
+- tests/ stdlib unittest: python3 -m unittest discover -s tests -v

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>KaiClaw</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+  <div id="header">
+    <span id="title">KaiClaw</span>
+    <span id="status">starting...</span>
+  </div>
+  <div id="tabs">
+    <span class="tab" id="tab-chat">Chat</span>
+    <span class="tab" id="tab-notes">Notes</span>
+    <span class="tab" id="tab-settings">Settings</span>
+  </div>
+
+  <div id="screen-chat" class="screen">
+    <div id="history" tabindex="0"></div>
+    <div id="voice-status">Voice note: Voice button, or * when not typing</div>
+    <div id="inputrow">
+      <input id="chat-input" type="text" placeholder="Ask KaiClaw..." autocomplete="off">
+      <button id="voice-btn" type="button">Voice</button>
+      <button id="send-btn" type="button">Send</button>
+    </div>
+  </div>
+
+  <div id="screen-notes" class="screen hidden">
+    <div id="notes-scroll" tabindex="0">
+      <div class="section">Memory</div>
+      <div id="memory-list"></div>
+      <div class="section">Todos (Enter toggles)</div>
+      <div id="todo-list"></div>
+      <div class="section">Notes</div>
+      <div id="note-list"></div>
+    </div>
+  </div>
+
+  <div id="screen-settings" class="screen hidden">
+    <div id="settings-scroll">
+      <label for="set-cf-account">Cloudflare Account ID</label>
+      <input id="set-cf-account" type="text" placeholder="from Workers AI page" autocomplete="off">
+      <label for="set-cf-token">Cloudflare API token (Workers AI)</label>
+      <input id="set-cf-token" type="password" placeholder="stored only on this phone" autocomplete="off">
+      <label for="set-model">Model</label>
+      <input id="set-model" type="text" placeholder="@cf/openai/gpt-oss-20b" autocomplete="off">
+      <div class="hint">Free-plan models: @cf/openai/gpt-oss-20b (default) or
+      gpt-oss-120b. deepseek-v4.1-flash-1017, glm-5.3 and kimi-k2.x need
+      Workers Paid - a 403 / paid-plan error means switch model, the app
+      is fine.</div>
+      <div class="hint">Direct mode: the phone calls Cloudflare itself, no PC
+      needed. The token is stored only in this app's storage on this phone
+      and is entered after install, so the shared zip never contains it.
+      Use a Workers-AI-scoped token; revoke it in the Cloudflare dashboard
+      if the phone is lost or shared.</div>
+      <label for="set-speak"><input id="set-speak" type="checkbox">
+      Speak replies automatically</label>
+      <div class="hint">Voice notes (Chat screen, Voice button) need direct
+      Cloudflare mode: the phone records, Whisper transcribes, and the reply
+      is spoken back. With this off, typed chats stay silent; tap Play on
+      any reply to hear it. Voice-note audio is kept only for this session;
+      transcripts stay in history.</div>
+      <button id="import-btn" type="button">Import kaiclaw.json (internal / SD)</button>
+      <div id="import-status" class="hint"></div>
+      <div class="hint">Typing a long token on T9 is miserable: put
+      kaiclaw.json (see kaiclaw.example.json) in the phone's downloads
+      folder or storage root (internal storage works, no SD card needed),
+      import it here, then delete the file from the phone.</div>
+      <label for="set-url">Companion URL (optional, PC tools)</label>
+      <input id="set-url" type="text" placeholder="http://192.168.1.10:8765" autocomplete="off">
+      <label for="set-token">Pairing token (if set on PC)</label>
+      <input id="set-token" type="password" placeholder="optional" autocomplete="off">
+      <label for="set-soul">Soul / persona</label>
+      <textarea id="set-soul" rows="4"></textarea>
+      <button id="save-btn" type="button">Save + test connection</button>
+      <div id="settings-status">not tested yet</div>
+      <div class="section">Credits</div>
+      <div class="hint">KaiClaw v0.3.2 — a tiny AI agent harness for
+      KaiOS, running on this phone.</div>
+      <div class="hint">Made by Darshan<br>
+      github.com/darshan-technophile<br>
+      instagram.com/darsh.ml</div>
+      <div class="hint">Inspired by PicoClaw and ESP-Claw; original code,
+      written for KaiOS/GerdaOS keypad phones.</div>
+      <div class="hint">Brain: Cloudflare Workers AI (gpt-oss, Whisper,
+      Aura-2). Thanks to the BananaHackers and GerdaOS communities for
+      keeping these phones hackable.</div>
+      <div class="hint">MIT License. Source:
+      github.com/darshan-technophile/kaiclaw</div>
+    </div>
+  </div>
+
+  <div id="softbar">
+    <span id="soft-left">Screens</span>
+    <span id="soft-center">Send</span>
+    <span id="soft-right">Clear</span>
+  </div>
+</div>
+<script src="js/app.js"></script>
+</body>
+</html>
