@@ -1,9 +1,9 @@
 # KaiClaw 🦀
 
 A PicoClaw-like lightweight AI agent harness built to run on KaiOS/GerdaOS —
-keypad-first, 240×320, proven on the pattern of
-[F90M Deck](https://github.com/darshan-technophile/f90m-deck) and aimed at the
-Jio F90M. Original code, written from scratch: **not** a PicoClaw fork or port
+keypad-first, 240×320, hardware-verified on a Jio F90M running a
+self-ported GerdaOS (direct mode, tool calls and the full voice-note loop
+confirmed on device, 2026-12-26). Original code, written from scratch: **not** a PicoClaw fork or port
 (a Go binary cannot run inside a KaiOS packaged web app). 
 [PicoClaw](https://github.com/sipeed/picoclaw) is the inspiration only; no
 affiliation.
