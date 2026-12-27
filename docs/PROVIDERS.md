@@ -87,6 +87,12 @@ python3 companion/server.py
   (~47 neurons/audio-min) and `@cf/deepgram/aura-2-en` for spoken
   replies (~2,727 neurons/1,000 chars — the pricey half; MeloTTS
   was deprecated 2026-11-20), both fine on the Free plan.
+- Vision (v0.4): camera photos go to
+  `@cf/meta/llama-3.2-11b-vision-instruct` (Free plan; ~4,410 neurons
+  per million input tokens) as an OpenAI-style `image_url` data URL on
+  the same `/ai/v1/chat/completions` endpoint. Captures are downscaled
+  to 640px JPEG on the phone first. `@cf/meta/llama-4-scout-17b-16e-instruct`
+  is the pricier vision alternative.
 - Verified on hardware 2026-12-26 (DS's F90M, v0.2.1): GerdaPKG grants
   privileged systemXHR, direct mode and live tool calls work with no
   companion. Voice recording/playback on that build is the open

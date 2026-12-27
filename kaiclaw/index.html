@@ -20,7 +20,7 @@
 
   <div id="screen-chat" class="screen">
     <div id="history" tabindex="0"></div>
-    <div id="voice-status">Voice note: Voice button, or * when not typing</div>
+    <div id="voice-status">Voice: * key · Camera: # key (when not typing)</div>
     <div id="inputrow">
       <input id="chat-input" type="text" placeholder="Ask KaiClaw..." autocomplete="off">
       <button id="voice-btn" type="button">Voice</button>
@@ -32,6 +32,9 @@
     <div id="notes-scroll" tabindex="0">
       <div class="section">Memory</div>
       <div id="memory-list"></div>
+      <div class="section">Schedules (Enter cancels)</div>
+      <div id="schedule-list"></div>
+      <div id="notes-status" class="empty"></div>
       <div class="section">Todos (Enter toggles)</div>
       <div id="todo-list"></div>
       <div class="section">Notes</div>
@@ -58,6 +61,11 @@
       if the phone is lost or shared.</div>
       <label for="set-speak"><input id="set-speak" type="checkbox">
       Speak replies automatically</label>
+      <div class="hint">Schedules: ask in Chat, e.g. "remind me in 20
+      minutes to drink water" or "every day at 7am summarise my todos".
+      Alarms wake the app at the due time; manage them on the Notes
+      screen. Camera: ask KaiClaw to look at something, or press # in
+      Chat when not typing.</div>
       <div class="hint">Voice notes (Chat screen, Voice button) need direct
       Cloudflare mode: the phone records, Whisper transcribes, and the reply
       is spoken back. With this off, typed chats stay silent; tap Play on
@@ -78,7 +86,7 @@
       <button id="save-btn" type="button">Save + test connection</button>
       <div id="settings-status">not tested yet</div>
       <div class="section">Credits</div>
-      <div class="hint">KaiClaw v0.3.3 — a tiny AI agent harness for
+      <div class="hint">KaiClaw v0.4.0 — a tiny AI agent harness for
       KaiOS, running on this phone.</div>
       <div class="hint">Made by Darshan<br>
       github.com/darshan-technophile<br>
@@ -86,7 +94,7 @@
       <div class="hint">Inspired by PicoClaw and ESP-Claw; original code,
       written for KaiOS/GerdaOS keypad phones.</div>
       <div class="hint">Brain: Cloudflare Workers AI (gpt-oss, Whisper,
-      Aura-2). Thanks to the BananaHackers and GerdaOS communities for
+      Aura-2, Llama vision). Thanks to the BananaHackers and GerdaOS communities for
       keeping these phones hackable.</div>
       <div class="hint">MIT License. Source:
       github.com/darshan-technophile/kaiclaw</div>

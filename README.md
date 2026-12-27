@@ -11,6 +11,7 @@ no affiliation. Hardware-verified on a Jio F90M running GerdaOS
 ![KaiClaw chat: live model reply with tool trace](docs/screenshots/chat.svg)
 ![KaiClaw settings: direct Cloudflare mode](docs/screenshots/settings.svg)
 ![KaiClaw credits screen](docs/screenshots/credits.svg)
+![KaiClaw schedules on the Notes screen](docs/screenshots/schedule.svg)
 
 ## Features
 
@@ -22,8 +23,18 @@ no affiliation. Hardware-verified on a Jio F90M running GerdaOS
   visible trace (`⚙ todo.add → todo added (#1): buy milk`).
 - **Local tools** — `note.add/list`, `todo.add/list/done`,
   `memory.set/get`, `clock.now`, `calc` (safe parser, no `eval`),
-  `battery`. Notes, todos and remembered facts persist on the phone;
-  remembered facts are included in the prompt.
+  `battery`, `schedule.add/list/cancel`, `camera.look`. Notes, todos and
+  remembered facts persist on the phone; remembered facts are included
+  in the prompt.
+- **Schedules** — ask for a reminder or a repeating task ("remind me in
+  20 minutes to drink water", "every day at 7am summarise my todos").
+  The KaiOS Alarm API wakes the app at the due time and the agent runs
+  the task; upcoming schedules are listed on the Notes screen (Enter
+  cancels). One-shot, daily and hourly repeats are supported.
+- **Camera** — ask KaiClaw to look at something, or press `#` in Chat.
+  A viewfinder opens; Enter captures. The photo (downscaled to 640px)
+  is answered by `@cf/meta/llama-3.2-11b-vision-instruct` on the Free
+  plan. The thumbnail is session only.
 - **Voice notes** — record in chat, transcribed by Whisper
   (`@cf/openai/whisper-large-v3-turbo`), answered by the agent, and
   spoken back with Aura-2 (`@cf/deepgram/aura-2-en`). Every reply has a
@@ -52,8 +63,9 @@ no affiliation. Hardware-verified on a Jio F90M running GerdaOS
    SD)**. The header should read `direct · gpt-oss-20b`. Delete
    `kaiclaw.json` from the phone afterwards. Manual entry in Settings
    also works.
-4. **Try it:** `add todo: buy milk` · `remember that my exam is on
-   Friday` · `calc 12*8+3` — or press Voice and say it.
+4. **Try it:** `add todo: buy milk` · `remind me in 20 minutes to drink
+   water` · `look at this and tell me what you see` — or press Voice
+   and say it.
 
 Model note: `gpt-oss-20b` and `gpt-oss-120b` run on the Free plan.
 `@cf/deepseek-ai/deepseek-v4.1-flash-1017`, `glm-5.3` and `kimi-k2.x`
@@ -64,11 +76,13 @@ Free accounts.
 
 ```
 Phone (KaiOS 2.5, privileged app)
-  agent loop · soul + memory · notes/todos · local tools · voice notes
+  agent loop · soul + memory · notes/todos/schedules · local tools ·
+  voice notes · camera
         │  HTTPS, systemXHR (mozSystem)
         ▼
 Cloudflare Workers AI
-  gpt-oss-20b (chat + tools) · whisper-large-v3-turbo (STT) · aura-2-en (TTS)
+  gpt-oss-20b (chat + tools) · whisper-large-v3-turbo (STT) ·
+  aura-2-en (TTS) · llama-3.2-11b-vision-instruct (camera)
 
 Optional: PC companion (companion/server.py, port 8765)
   pc.stats · web.fetch (SSRF-guarded) · file.* (sandboxed) · mock model
@@ -84,9 +98,10 @@ no shell tool.
 | Key | Action |
 |---|---|
 | SoftLeft | Next screen (Chat → Notes → Settings) |
-| SoftRight | Clear input / back to Chat / cancel recording |
-| Enter | Send · Play/Stop voice · toggle todo · save + test |
+| SoftRight | Clear input / back to Chat / cancel recording or camera |
+| Enter | Send · Play/Stop voice · capture photo · toggle todo · cancel schedule · save + test |
 | `*` | Start/stop a voice note (Chat, when not typing) |
+| `#` | Open camera (Chat, when not typing) |
 | ↑ / ↓ | Move focus, scroll history |
 
 ## Companion (optional)
@@ -111,9 +126,11 @@ with `CLOUDFLARE_ACCOUNT_ID`, `KAICLAW_BASE_URL`, `KAICLAW_MODEL`,
   unless `KAICLAW_TOKEN` is set. Do not port-forward it.
 - `web.fetch` blocks private/loopback/link-local addresses, including
   after redirects. `file.*` is confined to `KAICLAW_WORKSPACE`.
-- Permissions (4): `systemXHR`, `device-storage:sdcard` (readonly, config
+- Permissions (7): `systemXHR`, `device-storage:sdcard` (readonly, config
   import), `audio-capture` (voice notes), `speech-recognition`
-  (dictation fallback).
+  (dictation fallback), `alarms` (scheduled tasks), `camera` and
+  `video-capture` (photo capture; both prompt). Photos are sent only to
+  Cloudflare Workers AI for the vision answer.
 
 ## Limitations
 
@@ -126,6 +143,13 @@ with `CLOUDFLARE_ACCOUNT_ID`, `KAICLAW_BASE_URL`, `KAICLAW_MODEL`,
 - Voice costs: transcription ~47 neurons/audio-minute; Aura-2 speech
   ~2,727 neurons per 1,000 characters (spoken replies are capped at
   ~400 characters).
+- Scheduled tasks run when the alarm wakes the app; if the phone is off
+  at the due time, the task runs on next launch and is labelled late.
+  Repeating schedules fire once per occurrence, not once per missed
+  occurrence.
+- Camera capture needs the camera permission prompt granted; if in-page
+  video capture is unavailable on a build, the system photo picker is
+  used instead.
 
 ## Development
 

@@ -1,4 +1,4 @@
-/* KaiClaw 0.3.0 - PicoClaw-like agent harness for KaiOS (Gecko 48).
+/* KaiClaw 0.4.0 - PicoClaw-like agent harness for KaiOS (Gecko 48).
    Strict ES5: var only, XMLHttpRequest only, textContent only for data.
    The agent loop runs on the phone and calls Cloudflare Workers AI
    directly (privileged app, systemXHR / mozSystem XHR). The LAN
@@ -15,7 +15,10 @@ var DEFAULT_SOUL = 'You are KaiClaw, a tiny helpful agent living on a KaiOS ' +
 var DEFAULT_MODEL = '@cf/openai/gpt-oss-20b';
 var WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo';
 var TTS_MODEL = '@cf/deepgram/aura-2-en';
+var VISION_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
 var MAX_RECORD_SECONDS = 60;
+var SCHEDULE_CAP = 50;
+var CAMERA_TIMEOUT_MS = 60000;
 
 var state = {
   settings: { url: '', token: '', soul: DEFAULT_SOUL,
@@ -27,7 +30,8 @@ var state = {
   history: [],
   notes: [],     /* {text, ts} */
   todos: [],     /* {text, done, ts} */
-  memory: {}     /* key -> value */
+  memory: {},    /* key -> value */
+  schedules: []  /* {id, at, task, repeat, alarmId, created, lastFired} */
 };
 var screen = 'chat';
 var busy = false;
@@ -38,6 +42,10 @@ var playingAudio = null;
 var loadingAudioId = null;
 var pendingSpeak = false;  /* speak the next assistant reply (voice mode) */
 var rec = null;            /* active recording state, or null */
+var cam = null;            /* active camera capture state, or null */
+var photoCache = {};       /* history id -> data URL (this session only) */
+var agentQueue = [];       /* scheduled tasks waiting for the agent */
+var scheduleTimer = null;  /* setTimeout to the next due schedule */
 
 function id(name) { return document.getElementById(name); }
 function trim(s) { return String(s == null ? '' : s).replace(/^\s+|\s+$/g, ''); }
@@ -63,6 +71,7 @@ function saveAll() {
   storeSet('notes', state.notes.slice(-LIST_CAP));
   storeSet('todos', state.todos.slice(-LIST_CAP));
   storeSet('memory', state.memory);
+  storeSet('schedules', state.schedules.slice(0, SCHEDULE_CAP));
 }
 function loadAll() {
   var s = storeGet('settings', null);
@@ -86,6 +95,8 @@ function loadAll() {
   state.notes = storeGet('notes', []) || [];
   state.todos = storeGet('todos', []) || [];
   state.memory = storeGet('memory', {}) || {};
+  state.schedules = storeGet('schedules', []) || [];
+  sortSchedules();
 }
 
 /* ---------- safe arithmetic (no eval) ---------- */
@@ -155,6 +166,104 @@ function calcEval(expr) {
   return Math.round(result * 1e10) / 1e10;
 }
 
+
+/* ---------- schedules + vision: pure helpers (node-tested) ---------- */
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+              'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function formatScheduleTime(at, now) {
+  var d = new Date(at);
+  var n = new Date(now == null ? Date.now() : now);
+  var hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  function sameDay(a, b) {
+    return a.getFullYear() === b.getFullYear() &&
+      a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  }
+  if (sameDay(d, n)) { return 'today ' + hm; }
+  var tomorrow = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
+  if (sameDay(d, tomorrow)) { return 'tomorrow ' + hm; }
+  return d.getDate() + ' ' + MONTHS[d.getMonth()] +
+    (d.getFullYear() !== n.getFullYear() ? ' ' + d.getFullYear() : '') +
+    ' ' + hm;
+}
+/* Next occurrence strictly after `now` for a repeating schedule.
+   Daily keeps the local time of day across DST changes. */
+function nextOccurrence(at, repeat, now) {
+  var t = at;
+  if (repeat !== 'daily' && repeat !== 'hourly') { return t; }
+  var guard = 0;
+  while (t <= now && guard < 10000) {
+    var d = new Date(t);
+    if (repeat === 'daily') { d.setDate(d.getDate() + 1); }
+    else { d.setHours(d.getHours() + 1); }
+    t = d.getTime();
+    guard++;
+  }
+  return t;
+}
+/* Parse schedule_add arguments. Returns {at, repeat}; throws Error with
+   a plain message the model can relay/fix. `now` is epoch ms. */
+function parseScheduleWhen(args, now) {
+  args = args || {};
+  var repeat = trim(args.repeat).toLowerCase() || 'none';
+  if (repeat === 'once') { repeat = 'none'; }
+  if (repeat !== 'none' && repeat !== 'daily' && repeat !== 'hourly') {
+    throw new Error('repeat must be none, daily or hourly');
+  }
+  var at = null;
+  if (args.at_iso != null && trim(args.at_iso)) {
+    var iso = trim(args.at_iso);
+    var m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/
+      .exec(iso);
+    if (m) {
+      /* No offset: read as phone-local time, built field by field so
+         Gecko 48 does not reinterpret it as UTC. */
+      at = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5],
+                    m[6] ? +m[6] : 0).getTime();
+    } else {
+      at = Date.parse(iso);
+    }
+    if (!at || isNaN(at)) {
+      throw new Error('could not parse at_iso "' + iso +
+        '" - use YYYY-MM-DDTHH:MM local time');
+    }
+  } else if (args.in_minutes != null) {
+    var mins = Number(args.in_minutes);
+    if (!isFinite(mins) || mins <= 0) {
+      throw new Error('in_minutes must be a positive number');
+    }
+    if (mins > 60 * 24 * 366) {
+      throw new Error('in_minutes is too far out (max about a year)');
+    }
+    at = now + Math.round(mins * 60000);
+  } else {
+    throw new Error('schedule needs in_minutes or at_iso');
+  }
+  if (at <= now) {
+    if (repeat === 'none') {
+      throw new Error('that time is in the past (' +
+        formatScheduleTime(at, now) + ')');
+    }
+    at = nextOccurrence(at, repeat, now);
+  }
+  return { at: at, repeat: repeat };
+}
+function visionPayload(question, dataUrl) {
+  return { model: VISION_MODEL, messages: [{ role: 'user', content: [
+    { type: 'text',
+      text: trim(question) || 'Describe what you see briefly.' },
+    { type: 'image_url', image_url: { url: dataUrl } }
+  ] }] };
+}
+function sortSchedules() {
+  state.schedules.sort(function (a, b) { return a.at - b.at; });
+}
+function scheduleLine(sched, now) {
+  return formatScheduleTime(sched.at, now) +
+    (sched.repeat && sched.repeat !== 'none'
+      ? ' (' + sched.repeat + ')' : '') + ' - ' + sched.task;
+}
+
 /* ---------- tools ---------- */
 /* Model-facing names use underscores (OpenAI function names cannot contain
    dots); dotted names are the canonical/display form: todo_add <-> todo.add */
@@ -179,7 +288,26 @@ function toolDefs(includePc) {
     toolDef('clock.now', 'Current date and time on the phone', {}),
     toolDef('calc', 'Evaluate an arithmetic expression (+ - * / % ^ brackets)',
       { expression: str }, ['expression']),
-    toolDef('battery', 'Phone battery level if available', {})
+    toolDef('battery', 'Phone battery level if available', {}),
+    toolDef('schedule.add',
+      'Schedule a task or reminder for later. The agent runs the task ' +
+      'when it fires, even if the app was closed (alarm). Give either ' +
+      'in_minutes (relative, e.g. 20) or at_iso (local time, ' +
+      'YYYY-MM-DDTHH:MM). repeat: none (default), daily or hourly. ' +
+      'Examples: "remind me in 20 minutes to drink water", ' +
+      '"every day at 7am summarise my todos".',
+      { task: str, in_minutes: { type: 'number' }, at_iso: str,
+        repeat: str }, ['task']),
+    toolDef('schedule.list', 'List scheduled tasks with their numbers', {}),
+    toolDef('schedule.cancel',
+      'Cancel a scheduled task by number (from schedule_list) or id',
+      { index: { type: 'number' }, id: str }),
+    toolDef('camera.look',
+      'Open the phone camera so the user can take a photo, then answer ' +
+      'a question about what the photo shows. Use when the user asks ' +
+      'you to look at something, read text in front of them, or ' +
+      'identify an object. The user aims and presses Enter to capture.',
+      { question: str })
   ];
   /* PC tools are only advertised when a companion is configured, so in
      direct-only mode the model never tries to call a PC that is not there. */
@@ -279,6 +407,31 @@ function executeLocalTool(name, args, cb) {
       }
       return cb('battery level unavailable on this device');
     }
+    if (name === 'schedule.add') {
+      var task = trim(args.task);
+      if (!task) { return cb('error: schedule task is empty'); }
+      if (state.schedules.length >= SCHEDULE_CAP) {
+        return cb('error: too many schedules (max ' + SCHEDULE_CAP +
+          ') - cancel one first');
+      }
+      var when = parseScheduleWhen(args, Date.now());
+      var sched = addSchedule(capText(task, 300), when.at, when.repeat);
+      return cb('scheduled (#' + (state.schedules.indexOf(sched) + 1) +
+        ') for ' + formatScheduleTime(sched.at) +
+        (sched.repeat !== 'none' ? ', repeating ' + sched.repeat : '') +
+        ': ' + sched.task);
+    }
+    if (name === 'schedule.list') {
+      sortSchedules();
+      return cb(listText(state.schedules, function (sc, i) {
+        return (i + 1) + '. ' + scheduleLine(sc);
+      }));
+    }
+    if (name === 'schedule.cancel') {
+      var cancelled = cancelSchedule(args);
+      if (!cancelled) { return cb('error: no matching schedule'); }
+      return cb('cancelled schedule: ' + scheduleLine(cancelled));
+    }
     return cb('error: unknown tool ' + name);
   } catch (e) {
     return cb('error: ' + (e && e.message ? e.message : e));
@@ -286,6 +439,10 @@ function executeLocalTool(name, args, cb) {
 }
 
 function executeTool(dottedName, args, cb) {
+  if (dottedName === 'camera.look') {
+    startCameraLook(args && args.question, cb);
+    return;
+  }
   if (PC_TOOLS[dottedName]) {
     if (!companionBase()) {
       return cb('error: ' + dottedName + ' needs the optional PC companion, ' +
@@ -299,6 +456,167 @@ function executeTool(dottedName, args, cb) {
     return;
   }
   executeLocalTool(dottedName, args, cb);
+}
+
+
+/* ---------- schedules (Alarm API + in-app watcher) ---------- */
+/* Firing path, in order of preference: mozAlarms wakes the app at the
+   due time even when closed; a 30s in-app watcher covers builds without
+   mozAlarms and alarms missed while the phone was off; startup sweeps
+   anything overdue. lastFired dedupes so one occurrence fires once. */
+function registerAlarm(sched) {
+  if (!navigator.mozAlarms || !navigator.mozAlarms.add) { return; }
+  try {
+    var req = navigator.mozAlarms.add(new Date(sched.at),
+      'honorTimezone', { kaiclawScheduleId: sched.id });
+    req.onsuccess = function () {
+      sched.alarmId = req.result;
+      saveAll();
+    };
+    req.onerror = function () { sched.alarmId = null; };
+  } catch (e) { sched.alarmId = null; }
+}
+function unregisterAlarm(sched) {
+  if (sched.alarmId == null) { return; }
+  try {
+    if (navigator.mozAlarms && navigator.mozAlarms.remove) {
+      navigator.mozAlarms.remove(sched.alarmId);
+    }
+  } catch (e) { /* alarm already gone */ }
+  sched.alarmId = null;
+}
+function addSchedule(task, at, repeat) {
+  var sched = { id: 's' + Date.now() + '_' + (++idCounter), at: at,
+                task: task, repeat: repeat || 'none', alarmId: null,
+                created: Date.now(), lastFired: 0 };
+  state.schedules.push(sched);
+  sortSchedules();
+  saveAll();
+  registerAlarm(sched);
+  armScheduleTimer();
+  renderNotes();
+  return sched;
+}
+function cancelSchedule(ref) {
+  sortSchedules();
+  var idx = -1;
+  var i;
+  if (ref && ref.id) {
+    for (i = 0; i < state.schedules.length; i++) {
+      if (state.schedules[i].id === ref.id) { idx = i; break; }
+    }
+  } else if (ref && typeof ref.index === 'number') {
+    idx = Math.floor(ref.index) - 1;
+  }
+  if (idx < 0 || idx >= state.schedules.length) { return null; }
+  var sched = state.schedules[idx];
+  unregisterAlarm(sched);
+  state.schedules.splice(idx, 1);
+  saveAll();
+  armScheduleTimer();
+  renderNotes();
+  return sched;
+}
+function notifySchedule(task) {
+  try {
+    if (navigator.vibrate) { navigator.vibrate([200, 100, 200]); }
+  } catch (e) { /* no vibrator */ }
+  try {
+    if (typeof Notification !== 'undefined' && Notification &&
+        Notification.permission === 'granted') {
+      new Notification('KaiClaw', { body: capText(task, 120) });
+    }
+  } catch (e2) { /* notifications unavailable; history entry stands */ }
+}
+function fireSchedule(sched, late) {
+  var occurrence = sched.at;
+  if (sched.lastFired === occurrence) { return; }
+  sched.lastFired = occurrence;
+  if (sched.repeat && sched.repeat !== 'none') {
+    sched.at = nextOccurrence(occurrence, sched.repeat, Date.now());
+    sortSchedules();
+    saveAll();
+    registerAlarm(sched);
+  } else {
+    unregisterAlarm(sched);
+    var idx = state.schedules.indexOf(sched);
+    if (idx >= 0) { state.schedules.splice(idx, 1); }
+    saveAll();
+  }
+  renderNotes();
+  notifySchedule(sched.task);
+  pushHistory('system', '⏰ Scheduled' + (late ? ' (late)' : '') + ': ' +
+    sched.task);
+  if (activeMode(state.settings) === 'none') {
+    pushHistory('error', 'Scheduled task could not run: KaiClaw is not ' +
+      'configured yet (Settings).');
+    return;
+  }
+  agentQueue.push(sched.task);
+  processAgentQueue();
+}
+/* Scheduled tasks run one at a time, after any chat/voice/camera work
+   already in flight finishes. */
+function processAgentQueue() {
+  if (busy || rec || cam || !agentQueue.length) { return; }
+  var task = agentQueue.shift();
+  pushHistory('user', task);
+  startAgent();
+}
+/* Precise in-app firing: wake at the next due time (30s cap as a
+   safety net), instead of only polling. */
+function armScheduleTimer() {
+  if (scheduleTimer) { clearTimeout(scheduleTimer); scheduleTimer = null; }
+  if (!state.schedules.length) { return; }
+  sortSchedules();
+  var delay = state.schedules[0].at - Date.now();
+  if (delay < 250) { delay = 250; }
+  if (delay > 30000) { delay = 30000; }
+  scheduleTimer = setTimeout(checkDueSchedules, delay);
+}
+function checkDueSchedules() {
+  var now = Date.now();
+  var due = [];
+  for (var i = 0; i < state.schedules.length; i++) {
+    if (state.schedules[i].at <= now) { due.push(state.schedules[i]); }
+  }
+  due.sort(function (a, b) { return a.at - b.at; });
+  for (var j = 0; j < due.length; j++) {
+    fireSchedule(due[j], now - due[j].at > 120000);
+  }
+  armScheduleTimer();
+}
+function initSchedules() {
+  if (navigator.mozSetMessageHandler) {
+    try {
+      navigator.mozSetMessageHandler('alarm', function (mozAlarm) {
+        var data = mozAlarm && mozAlarm.data;
+        var found = null;
+        if (data && data.kaiclawScheduleId) {
+          for (var i = 0; i < state.schedules.length; i++) {
+            if (state.schedules[i].id === data.kaiclawScheduleId) {
+              found = state.schedules[i];
+              break;
+            }
+          }
+        }
+        if (found && found.at <= Date.now() + 60000) {
+          fireSchedule(found, Date.now() - found.at > 120000);
+        }
+        checkDueSchedules();
+      });
+    } catch (e) { /* watcher below still covers firing while open */ }
+  }
+  /* Re-register alarms for everything pending (ids from a previous
+     install/session may be stale), then sweep anything overdue. */
+  for (var i = 0; i < state.schedules.length; i++) {
+    if (state.schedules[i].at > Date.now()) {
+      registerAlarm(state.schedules[i]);
+    }
+  }
+  setInterval(checkDueSchedules, 30000);
+  checkDueSchedules();
+  armScheduleTimer();
 }
 
 /* ---------- companion XHR ---------- */
@@ -401,6 +719,10 @@ function parseConfig(text) {
 /* One direct chat completion. cb(err, message) where message is the
    OpenAI-shaped {content, tool_calls?} the agent loop already consumes. */
 function directChat(messages, tools, timeoutMs, cb) {
+  directChatPayload(directPayload(state.settings, messages, tools),
+    timeoutMs, cb);
+}
+function directChatPayload(payload, timeoutMs, cb) {
   var settings = state.settings;
   var req;
   try {
@@ -442,7 +764,7 @@ function directChat(messages, tools, timeoutMs, cb) {
       'connection, a TLS/certificate problem on Gecko 48, or the ' +
       'systemXHR permission not being granted by the installer', null);
   };
-  req.send(JSON.stringify(directPayload(settings, messages, tools)));
+  req.send(JSON.stringify(payload));
 }
 
 /* Single model-call entry point shared by the agent loop and the
@@ -637,12 +959,26 @@ function systemPrompt() {
     }
     lines.push('');
   }
+  var nowDate = new Date();
+  lines.push('Current local time: ' + nowDate.toString() +
+    ' (UTC offset ' + (-nowDate.getTimezoneOffset() / 60) + 'h).');
+  lines.push('Scheduling: when the user asks for a reminder or a future ' +
+    'or repeating task, use schedule_add (in_minutes for relative times, ' +
+    'at_iso YYYY-MM-DDTHH:MM local for clock times, repeat daily/hourly ' +
+    'when asked). The task text is the instruction you will receive when ' +
+    'it fires, so write it self-contained, e.g. "Remind the user to ' +
+    'drink water" or "Summarise the user\'s todos". Confirm the time ' +
+    'back to the user. Use schedule_list/schedule_cancel to manage them.');
+  lines.push('Camera: camera_look opens the camera for the user to take ' +
+    'a photo and answers a question about it. Use it when asked to look ' +
+    'at, read, or identify something in front of the user.');
   lines.push('Work agentically: break multi-part requests into steps, ' +
     'call tools one stage at a time when later steps depend on earlier ' +
     'results, check each tool result, and keep going until the whole ' +
     'request is done - do not stop after the first tool if more remains. ' +
     'Verify with a read tool (list/get) when it matters.');
-  lines.push('Tools: notes/todos/memory/clock/calc/battery run on the phone' +
+  lines.push('Tools: notes/todos/memory/clock/calc/battery/schedule/' +
+    'camera run on the phone' +
     (companionBase()
       ? '; pc_stats, web_fetch, file_list, file_read run on the companion PC'
       : '') +
@@ -667,6 +1003,7 @@ function pushHistory(role, text, extra) {
   var entry = { id: 'm' + Date.now() + '_' + (++idCounter),
                 role: role, text: capText(text, 2000) };
   if (extra && extra.voice) { entry.voice = extra.voice; }
+  if (extra && extra.photo) { entry.photo = true; }
   state.history.push(entry);
   if (state.history.length > HISTORY_CAP) {
     state.history = state.history.slice(-HISTORY_CAP);
@@ -695,6 +1032,7 @@ function agentStep(working, step) {
         pendingSpeak = false;
         checkStatus();
         pushHistory('error', 'KaiClaw could not reach the model: ' + err);
+        processAgentQueue();
         return;
       }
       msg = msg || {};
@@ -721,6 +1059,7 @@ function agentStep(working, step) {
         speakEntry(entry);
       }
       pendingSpeak = false;
+      processAgentQueue();
     });
 }
 function runCalls(calls, index, working, step, done) {
@@ -1130,6 +1469,228 @@ function startDictation() {
     'SoftRight to cancel', true);
 }
 
+
+/* ---------- camera: capture a photo, ask the vision model ---------- */
+/* Flow: camera_look tool (or # key) -> viewfinder overlay -> user aims
+   and presses Enter -> frame downscaled to <=640px JPEG -> vision model
+   answers. The tool call waits for the user, 60s max. If in-page video
+   capture is unavailable, fall back to the system pick activity. */
+function endCameraUi() {
+  if (!cam) { return; }
+  if (cam.timer) { clearTimeout(cam.timer); }
+  if (cam.stream) { stopStreamTracks(cam.stream); }
+  if (cam.overlay && cam.overlay.parentNode) {
+    cam.overlay.parentNode.removeChild(cam.overlay);
+  }
+  cam = null;
+  if (screen === 'chat') { id('soft-right').textContent = 'Clear'; }
+}
+function finishCamera(result) {
+  var was = cam;
+  endCameraUi();
+  if (was && was.cb) { was.cb(result); }
+  processAgentQueue();
+}
+function startCameraLook(question, cb) {
+  question = trim(question) ||
+    'Describe what you see briefly. Read any text you can see.';
+  if (cam) { return cb('error: camera is already open'); }
+  if (activeMode(state.settings) !== 'direct') {
+    return cb('error: camera needs direct Cloudflare mode - add your ' +
+      'Cloudflare details in Settings (companion/mock has no vision)');
+  }
+  stopPlayback();
+  var getUM = navigator.mozGetUserMedia || navigator.getUserMedia;
+  if (!getUM) {
+    pickPhotoFallback(question, cb,
+      'getUserMedia is not available on this build');
+    return;
+  }
+  setVoiceStatus('Asking for the camera...');
+  try {
+    getUM.call(navigator, { video: true }, function (stream) {
+      showViewfinder(stream, question, cb);
+    }, function (err) {
+      pickPhotoFallback(question, cb, 'camera unavailable or ' +
+        'permission denied' + (err && err.name ? ' (' + err.name + ')' : ''));
+    });
+  } catch (e) {
+    pickPhotoFallback(question, cb, 'camera failed to start: ' +
+      (e && e.message ? e.message : e));
+  }
+}
+function showViewfinder(stream, question, cb) {
+  var overlay = document.createElement('div');
+  overlay.className = 'camera-overlay';
+  var video = document.createElement('video');
+  video.className = 'camera-video';
+  video.setAttribute('autoplay', 'autoplay');
+  var label = document.createElement('div');
+  label.className = 'camera-status';
+  label.textContent = 'Point camera, Enter to capture, SoftRight to cancel';
+  overlay.appendChild(video);
+  overlay.appendChild(label);
+  id('screen-chat').appendChild(overlay);
+  cam = { stream: stream, video: video, overlay: overlay,
+          question: question, cb: cb, timer: null };
+  try { video.mozSrcObject = stream; } catch (e) { /* below */ }
+  if (!video.mozSrcObject) {
+    try { video.srcObject = stream; }
+    catch (e2) {
+      try { video.src = URL.createObjectURL(stream); }
+      catch (e3) { /* capture will report the failure */ }
+    }
+  }
+  try { video.play(); } catch (e4) { /* autoplay attr may cover it */ }
+  overlay.addEventListener('click', capturePhoto);
+  id('soft-right').textContent = 'Cancel';
+  setVoiceStatus('Camera open - Enter to capture, SoftRight to cancel');
+  cam.timer = setTimeout(function () {
+    finishCamera('error: user did not capture a photo within 60 seconds');
+  }, CAMERA_TIMEOUT_MS);
+}
+function capturePhoto() {
+  if (!cam) { return; }
+  var video = cam.video;
+  var vw = video.videoWidth || 320;
+  var vh = video.videoHeight || 240;
+  var scale = vw > 640 ? 640 / vw : 1;
+  var canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(vw * scale));
+  canvas.height = Math.max(1, Math.round(vh * scale));
+  var dataUrl = '';
+  try {
+    canvas.getContext('2d').drawImage(video, 0, 0,
+      canvas.width, canvas.height);
+    dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+  } catch (e) {
+    finishCamera('error: could not capture a frame on this device (' +
+      (e && e.message ? e.message : e) + ')');
+    return;
+  }
+  var question = cam.question;
+  var cb = cam.cb;
+  endCameraUi();
+  askVision(question, dataUrl, cb);
+}
+function cancelCamera() {
+  if (!cam) { return; }
+  setVoiceStatus('Camera cancelled.');
+  finishCamera('error: user cancelled the camera capture');
+}
+/* Fallback: system pick activity (gallery/camera app returns a blob). */
+function pickPhotoFallback(question, cb, reason) {
+  if (typeof MozActivity === 'undefined') {
+    cb('error: ' + reason + ', and no MozActivity pick fallback on ' +
+      'this build');
+    return;
+  }
+  setVoiceStatus('Opening photo picker (' + reason + ')...');
+  var activity;
+  try {
+    activity = new MozActivity({ name: 'pick',
+                                 data: { type: 'image/jpeg' } });
+  } catch (e) {
+    cb('error: ' + reason + '; photo picker failed to start: ' +
+      (e && e.message ? e.message : e));
+    return;
+  }
+  var settled = false;
+  var timer = setTimeout(function () {
+    if (!settled) {
+      settled = true;
+      cb('error: user did not pick a photo within 60 seconds');
+    }
+  }, CAMERA_TIMEOUT_MS);
+  activity.onsuccess = function () {
+    if (settled) { return; }
+    settled = true;
+    clearTimeout(timer);
+    var result = activity.result || {};
+    var blob = result.blob || result;
+    if (!blob || typeof blob.size !== 'number') {
+      cb('error: photo picker returned no image');
+      return;
+    }
+    if (blob.size > 4 * 1024 * 1024) {
+      cb('error: picked photo is too large (' +
+        Math.round(blob.size / 1024) + ' KB, max 4 MB)');
+      return;
+    }
+    var reader = new FileReader();
+    reader.onerror = function () {
+      cb('error: could not read the picked photo on this device');
+    };
+    reader.onload = function () {
+      downscaleDataUrl(String(reader.result || ''), function (dataUrl) {
+        askVision(question, dataUrl, cb);
+      });
+    };
+    reader.readAsDataURL(blob);
+  };
+  activity.onerror = function () {
+    if (settled) { return; }
+    settled = true;
+    clearTimeout(timer);
+    cb('error: ' + reason + '; photo picker was cancelled or failed' +
+      (activity.error && activity.error.name
+        ? ' (' + activity.error.name + ')' : ''));
+  };
+}
+function downscaleDataUrl(dataUrl, done) {
+  var img = new Image();
+  img.onload = function () {
+    try {
+      var scale = img.width > 640 ? 640 / img.width : 1;
+      if (scale === 1) { return done(dataUrl); }
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0,
+        canvas.width, canvas.height);
+      done(canvas.toDataURL('image/jpeg', 0.7));
+    } catch (e) { done(dataUrl); }
+  };
+  img.onerror = function () { done(dataUrl); };
+  img.src = dataUrl;
+}
+function askVision(question, dataUrl, cb) {
+  var entry = pushHistory('user', '📷 ' + question, { photo: true });
+  photoCache[entry.id] = dataUrl;
+  renderHistory();
+  setVoiceStatus('Looking at the photo...');
+  directChatPayload(visionPayload(question, dataUrl), 90000,
+    function (err, msg) {
+      if (err) {
+        setVoiceStatus('Vision failed: ' + err);
+        cb('error: vision model failed - ' + err);
+        return;
+      }
+      var answer = trim(msg && msg.content);
+      setVoiceStatus('Photo answered.');
+      cb(answer || 'error: vision model returned an empty answer');
+    });
+}
+/* # key: manual camera, answer lands as a normal assistant reply. */
+function manualCamera() {
+  if (busy || rec) {
+    setVoiceStatus('KaiClaw is busy - wait for the reply, then camera.');
+    return;
+  }
+  startCameraLook('', function (result) {
+    if (/^error:/.test(String(result))) {
+      pushHistory('error', 'Camera: ' +
+        String(result).replace(/^error: /, ''));
+      return;
+    }
+    var entry = pushHistory('assistant', result);
+    if (state.settings.speakReplies &&
+        activeMode(state.settings) === 'direct') {
+      speakEntry(entry);
+    }
+  });
+}
+
 /* ---------- rendering (textContent only) ---------- */
 function playButton(entry, label) {
   var btn = document.createElement('button');
@@ -1169,7 +1730,22 @@ function renderHistory(keepScroll) {
           : ' (audio from earlier session unavailable)');
       row.appendChild(meta);
       div.appendChild(row);
-    } else if (h.role === 'assistant') {
+    }
+    if (h.photo) {
+      if (photoCache[h.id]) {
+        var img = document.createElement('img');
+        img.className = 'photo-thumb';
+        img.src = photoCache[h.id];
+        img.alt = 'Captured photo';
+        div.appendChild(img);
+      } else {
+        var pmeta = document.createElement('div');
+        pmeta.className = 'voice-meta';
+        pmeta.textContent = '(photo from earlier session unavailable)';
+        div.appendChild(pmeta);
+      }
+    }
+    if (!h.voice && h.role === 'assistant') {
       var arow = document.createElement('div');
       arow.className = 'voice-row';
       arow.appendChild(playButton(h, 'Play voice'));
@@ -1205,6 +1781,15 @@ function renderNotes() {
     div.setAttribute('tabindex', '0');
     div.setAttribute('data-todo', String(i));
     div.textContent = '[' + (todo.done ? 'x' : ' ') + '] ' + todo.text;
+    return div;
+  });
+  sortSchedules();
+  renderList(id('schedule-list'), state.schedules, function (sched) {
+    var div = document.createElement('div');
+    div.className = 'item focusable';
+    div.setAttribute('tabindex', '0');
+    div.setAttribute('data-schedule', sched.id);
+    div.textContent = '⏰ ' + scheduleLine(sched);
     return div;
   });
   renderList(id('note-list'), state.notes, function (note) {
@@ -1244,7 +1829,7 @@ function focusables() {
            id('set-speak'), id('import-btn'), id('set-url'),
            id('set-token'), id('set-soul'), id('save-btn')];
   } else {
-    var items = id('todo-list').getElementsByClassName('focusable');
+    var items = id('notes-scroll').getElementsByClassName('focusable');
     for (var i = 0; i < items.length; i++) { els.push(items[i]); }
     if (!els.length) { els = [id('notes-scroll')]; }
   }
@@ -1494,17 +2079,26 @@ function onKey(e) {
   var key = e.key;
   var target = document.activeElement;
   var inText = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
-  if (key === 'SoftLeft' || key === 'F1') {
+  if (cam && key === 'Enter') {
     e.preventDefault();
-    showScreen(SCREENS[(SCREENS.indexOf(screen) + 1) % SCREENS.length]);
+    capturePhoto();
+  } else if (key === 'SoftLeft' || key === 'F1') {
+    e.preventDefault();
+    if (!cam) {
+      showScreen(SCREENS[(SCREENS.indexOf(screen) + 1) % SCREENS.length]);
+    }
   } else if (key === 'SoftRight' || key === 'F2') {
     e.preventDefault();
-    if (rec) { stopRecording(true); }
+    if (cam) { cancelCamera(); }
+    else if (rec) { stopRecording(true); }
     else if (screen === 'chat') { id('chat-input').value = ''; id('chat-input').focus(); }
     else { showScreen('chat'); }
   } else if (key === '*' && screen === 'chat' && !inText) {
     e.preventDefault();
     toggleVoice();
+  } else if (key === '#' && screen === 'chat' && !inText) {
+    e.preventDefault();
+    manualCamera();
   } else if (key === 'ArrowDown' || key === 'ArrowUp') {
     var dir = key === 'ArrowDown' ? 1 : -1;
     if (target === id('history')) {
@@ -1533,6 +2127,15 @@ function onKey(e) {
         saveSettings();
       } else { saveSettings(); }
     } else if (target && target.getAttribute &&
+               target.getAttribute('data-schedule')) {
+      var cancelled = cancelSchedule(
+        { id: target.getAttribute('data-schedule') });
+      id('notes-status').textContent = cancelled
+        ? 'Cancelled schedule: ' + scheduleLine(cancelled)
+        : 'That schedule is already gone.';
+      var focusable = focusables();
+      if (focusable[0]) { focusable[0].focus(); }
+    } else if (target && target.getAttribute &&
                target.getAttribute('data-todo') !== null) {
       var idx = parseInt(target.getAttribute('data-todo'), 10);
       if (state.todos[idx]) {
@@ -1560,8 +2163,8 @@ function init() {
   if (!state.history.length) {
     state.history.push({ id: 'm0', role: 'system', text: 'KaiClaw ready. ' +
       'Add your Cloudflare details in Settings (SoftLeft), then try: ' +
-      '"add todo: buy milk", "what time is it", "calc 12*8+3" - or tap ' +
-      'Voice and say it.' });
+      '"add todo: buy milk", "remind me in 20 minutes to drink water", ' +
+      '"what time is it" - or tap Voice and say it. # opens the camera.' });
   }
   renderHistory();
   renderNotes();
@@ -1578,6 +2181,7 @@ function init() {
   document.addEventListener('keydown', onKey);
   showScreen('chat');
   checkStatus();
+  initSchedules();
 }
 
 if (typeof document !== 'undefined' && document.addEventListener) {
@@ -1592,5 +2196,8 @@ if (typeof module !== 'undefined' && module.exports) {
     base64DecodeBytes: base64DecodeBytes,
     formatDuration: formatDuration, speakableText: speakableText,
     nativeRunUrl: nativeRunUrl, whisperPayload: whisperPayload,
-    auraPayload: auraPayload };
+    auraPayload: auraPayload, nextOccurrence: nextOccurrence,
+    parseScheduleWhen: parseScheduleWhen,
+    formatScheduleTime: formatScheduleTime,
+    visionPayload: visionPayload };
 }

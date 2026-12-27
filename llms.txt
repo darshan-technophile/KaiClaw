@@ -9,11 +9,11 @@
 - Direct mode is primary (v0.2.0): the agent loop runs ON the phone in a
   privileged packaged KaiOS app (manifest.webapp, type "privileged",
   systemXHR + device-storage:sdcard readonly + audio-capture +
-  speech-recognition, cursor:false, ES5 +
+  speech-recognition + alarms + camera + video-capture, cursor:false, ES5 +
   XMLHttpRequest for Gecko 48) and calls Cloudflare Workers AI directly
   via mozSystem XHR: build prompt (soul + memory summary + last ~12
   messages), call @cf/openai/gpt-oss-20b (reasoning_effort low), execute
-  tools, feed results back, max 5 steps, visible tool trace.
+  tools, feed results back, max 8 steps, visible tool trace.
 - Cloudflare Account ID + Workers-AI-scoped token are entered in Settings
   or imported from kaiclaw.json on the SD card (see kaiclaw.example.json;
   delete the file after import), stored only in app localStorage. The
@@ -30,8 +30,18 @@
   @cf/deepgram/aura-2-en; Play voice on every reply; optional
   speak-replies toggle. Audio is session-only, transcripts persist.
   Platform SpeechRecognition dictation is the fallback.
+- Schedules (v0.4.0): schedule.add/list/cancel tools; KaiOS Alarm API
+  (alarms permission + alarm system message) wakes the app at the due
+  time and the agent runs the task; one-shot/daily/hourly; 30s in-app
+  watcher and startup sweep as fallback; listed on Notes screen.
+- Camera (v0.4.0): camera.look tool and # key; viewfinder via
+  mozGetUserMedia video (camera + video-capture permissions), Enter to
+  capture, downscaled to 640px JPEG, answered by
+  @cf/meta/llama-3.2-11b-vision-instruct via image_url data URL;
+  MozActivity pick fallback. Thumbnail session-only.
 - On-phone tools: note.add/list, todo.add/list/done, memory.set/get,
-  clock.now, calc (safe parser, no eval), battery. Data in localStorage.
+  clock.now, calc (safe parser, no eval), battery, schedule.*, camera.look.
+  Data in localStorage.
 
 ## Install
 - Phone: dist/kaiclaw-gerdapkg.zip via GerdaPKG/OmniSD, or

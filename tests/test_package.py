@@ -47,7 +47,7 @@ class SourceTreeTests(unittest.TestCase):
         manifest = json.loads((APP / "manifest.webapp").read_text("utf-8"))
         self.assertEqual(manifest["name"], "KaiClaw")
         self.assertLessEqual(len(manifest["name"]), 8)
-        self.assertEqual(manifest["version"], "0.3.3")
+        self.assertEqual(manifest["version"], "0.4.0")
         # Privileged so systemXHR/mozSystem can call Cloudflare directly.
         self.assertEqual(manifest["type"], "privileged")
         self.assertEqual(manifest["launch_path"], "/index.html")
@@ -59,7 +59,13 @@ class SourceTreeTests(unittest.TestCase):
             self.assertEqual(png_size(icon_path), (int(size), int(size)))
         perms = manifest.get("permissions") or {}
         self.assertEqual(set(perms), {"systemXHR", "device-storage:sdcard",
-                                      "audio-capture", "speech-recognition"})
+                                      "audio-capture", "speech-recognition",
+                                      "alarms", "camera", "video-capture"})
+        self.assertEqual(manifest.get("messages"),
+                         [{"alarm": "/index.html"}])
+        self.assertIn("scheduled", perms["alarms"]["description"])
+        self.assertIn("photo", perms["camera"]["description"])
+        self.assertIn("viewfinder", perms["video-capture"]["description"])
         self.assertIn("Cloudflare", perms["systemXHR"]["description"])
         sd = perms["device-storage:sdcard"]
         self.assertEqual(sd["access"], "readonly")
@@ -80,7 +86,8 @@ class SourceTreeTests(unittest.TestCase):
         self.assertIn('src="js/app.js"', html)
         self.assertIn('<meta name="viewport"', html)
         for el in ("history", "chat-input", "send-btn", "voice-btn",
-                   "voice-status", "memory-list",
+                   "voice-status", "memory-list", "schedule-list",
+                   "notes-status",
                    "todo-list", "note-list", "set-cf-account", "set-cf-token",
                    "set-model", "set-speak", "import-btn", "set-url",
                    "set-token", "set-soul", "save-btn", "status",
@@ -94,6 +101,9 @@ class SourceTreeTests(unittest.TestCase):
         self.assertIn("Import kaiclaw.json (internal / SD)", html)
         self.assertIn('id="import-status"', html)
         self.assertIn("Made by Darshan", html)
+        self.assertIn("KaiClaw v0.4.0", html)
+        self.assertIn("Schedules (Enter cancels)", html)
+        self.assertIn("Camera: # key", html)
         self.assertIn("Credits", html)
         self.assertIn("deepseek-v4.1-flash-1017", html)
         self.assertIn(">Voice</button>", html)
@@ -154,7 +164,13 @@ class SourceTreeTests(unittest.TestCase):
                        "@cf/openai/whisper-large-v3-turbo",
                        "@cf/deepgram/aura-2-en", "ai/run/",
                        "Voice note", "Transcribing",
-                       "audio from earlier session unavailable"):
+                       "audio from earlier session unavailable",
+                       "mozAlarms", "mozSetMessageHandler",
+                       "kaiclawScheduleId", "schedule.add",
+                       "schedule.list", "schedule.cancel",
+                       "camera.look", "MozActivity",
+                       "@cf/meta/llama-3.2-11b-vision-instruct",
+                       "image_url", "photo from earlier session"):
             self.assertIn(needle, js, needle)
 
     def test_js_no_innerhtml_or_eval(self):
@@ -215,11 +231,14 @@ class SourceTreeTests(unittest.TestCase):
             "var tools=m.toolDefs(false);"
             "var p2=m.directPayload({model:'@cf/google/gemma-4-26b-a4b-it'},[],tools);"
             "if('reasoning_effort' in p2){ok=false}"
-            "eq(p2.tool_choice,'auto');eq(p2.tools.length,10);"
+            "eq(p2.tool_choice,'auto');eq(p2.tools.length,14);"
             "var names=tools.map(function(t){return t.function.name});"
             "['pc_stats','web_fetch','file_list','file_read'].forEach("
             "function(n){if(names.indexOf(n)>=0){ok=false}});"
-            "eq(m.toolDefs(true).length,14);"
+            "['schedule_add','schedule_list','schedule_cancel',"
+            "'camera_look'].forEach("
+            "function(n){if(names.indexOf(n)<0){ok=false}});"
+            "eq(m.toolDefs(true).length,18);"
             "eq(m.modelShort('@cf/openai/gpt-oss-20b'),'gpt-oss-20b');"
             "eq(m.modelShort(''),'gpt-oss-20b');"
             "process.exit(ok?0:1)" % json.dumps(str(APP / "js" / "app.js")))
@@ -294,6 +313,63 @@ class SourceTreeTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+
+    def test_node_schedule_and_vision_helpers(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        probe = (
+            "var m=require(%s);var ok=true;"
+            "function eq(a,b){if(a!==b){ok=false;console.error(a,'!==',b)}}"
+            # fixed local now: 2026-12-27 06:00
+            "var now=new Date(2026,11,27,6,0,0).getTime();"
+            "var w=m.parseScheduleWhen({in_minutes:20},now);"
+            "eq(w.at,now+20*60000);eq(w.repeat,'none');"
+            "var w2=m.parseScheduleWhen({at_iso:'2026-12-27T07:30'},now);"
+            "eq(w2.at,new Date(2026,11,27,7,30,0).getTime());"
+            # daily time already past today rolls to tomorrow
+            "var w3=m.parseScheduleWhen({at_iso:'2026-12-27T05:00',"
+            "repeat:'daily'},now);"
+            "eq(w3.at,new Date(2026,11,28,5,0,0).getTime());"
+            "eq(w3.repeat,'daily');"
+            "var w4=m.parseScheduleWhen({in_minutes:90,repeat:'hourly'},now);"
+            "eq(w4.repeat,'hourly');"
+            "[{},{in_minutes:0},{in_minutes:-5},{at_iso:'junk'},"
+            "{at_iso:'2026-12-27T05:00'},"
+            "{in_minutes:5,repeat:'weekly'}].forEach(function(bad){"
+            "try{m.parseScheduleWhen(bad,now);ok=false;"
+            "console.error('accepted',JSON.stringify(bad))}catch(e){}});"
+            # nextOccurrence
+            "eq(m.nextOccurrence(now,'none',now),now);"
+            "eq(m.nextOccurrence(new Date(2026,11,27,7,0).getTime(),"
+            "'daily',new Date(2026,11,29,8,0).getTime()),"
+            "new Date(2026,11,30,7,0).getTime());"
+            "eq(m.nextOccurrence(new Date(2026,11,27,6,0).getTime(),"
+            "'hourly',new Date(2026,11,27,8,30).getTime()),"
+            "new Date(2026,11,27,9,0).getTime());"
+            # formatScheduleTime
+            "eq(m.formatScheduleTime(new Date(2026,11,27,19,5).getTime(),now),"
+            "'today 19:05');"
+            "eq(m.formatScheduleTime(new Date(2026,11,28,7,0).getTime(),now),"
+            "'tomorrow 07:00');"
+            "eq(m.formatScheduleTime(new Date(2027,0,3,9,30).getTime(),now),"
+            "'3 Jan 2027 09:30');"
+            # vision payload shape
+            "var vp=m.visionPayload('What is this?',"
+            "'data:image/jpeg;base64,QUJD');"
+            "eq(vp.model,'@cf/meta/llama-3.2-11b-vision-instruct');"
+            "eq(vp.messages[0].content[0].type,'text');"
+            "eq(vp.messages[0].content[0].text,'What is this?');"
+            "eq(vp.messages[0].content[1].type,'image_url');"
+            "eq(vp.messages[0].content[1].image_url.url,"
+            "'data:image/jpeg;base64,QUJD');"
+            "eq(m.visionPayload('','data:x').messages[0].content[0].text,"
+            "'Describe what you see briefly.');"
+            "process.exit(ok?0:1)" % json.dumps(str(APP / "js" / "app.js")))
+        result = subprocess.run([node, "-e", probe],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_readme_covers_required_topics(self):
         readme = (ROOT / "README.md").read_text("utf-8")
         for needle in ("manifest.webapp", "kaiclaw-gerdapkg.zip", "GerdaPKG",
@@ -311,7 +387,9 @@ class SourceTreeTests(unittest.TestCase):
                        "whisper-large-v3-turbo", "aura-2-en",
                        "audio-capture", "speech-recognition",
                        "Speak replies automatically",
-                       "session only"):
+                       "session only", "schedule", "camera",
+                       "alarms", "llama-3.2-11b-vision-instruct",
+                       "remind me in 20 minutes"):
             self.assertIn(needle, readme, needle)
 
 
