@@ -18,7 +18,7 @@ no affiliation. Hardware-verified on a Jio F90M running GerdaOS
   (privileged app, `systemXHR`/`mozSystem`), using a scoped token stored
   in the app's localStorage. Default model `@cf/openai/gpt-oss-20b`
   (Workers Free plan, function calling).
-- **Agent loop on-device** — up to 5 tool steps per message, with a
+- **Agent loop on-device** — up to 8 tool steps per message, with a
   visible trace (`⚙ todo.add → todo added (#1): buy milk`).
 - **Local tools** — `note.add/list`, `todo.add/list/done`,
   `memory.set/get`, `clock.now`, `calc` (safe parser, no `eval`),
@@ -122,7 +122,7 @@ with `CLOUDFLARE_ACCOUNT_ID`, `KAICLAW_BASE_URL`, `KAICLAW_MODEL`,
 - Inference runs on Cloudflare, not on the phone. Offline, notes/todos/
   memory remain available; the agent does not.
 - Context is capped (last ~12 messages plus memory summary); the loop
-  stops after 5 tool steps.
+  stops after 8 tool steps.
 - Voice costs: transcription ~47 neurons/audio-minute; Aura-2 speech
   ~2,727 neurons per 1,000 characters (spoken replies are capped at
   ~400 characters).

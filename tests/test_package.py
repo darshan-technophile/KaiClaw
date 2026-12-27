@@ -47,7 +47,7 @@ class SourceTreeTests(unittest.TestCase):
         manifest = json.loads((APP / "manifest.webapp").read_text("utf-8"))
         self.assertEqual(manifest["name"], "KaiClaw")
         self.assertLessEqual(len(manifest["name"]), 8)
-        self.assertEqual(manifest["version"], "0.3.2")
+        self.assertEqual(manifest["version"], "0.3.3")
         # Privileged so systemXHR/mozSystem can call Cloudflare directly.
         self.assertEqual(manifest["type"], "privileged")
         self.assertEqual(manifest["launch_path"], "/index.html")

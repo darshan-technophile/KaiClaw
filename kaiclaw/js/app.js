@@ -5,7 +5,7 @@
    companion is optional: PC-side tools and a mock model only. */
 'use strict';
 
-var MAX_STEPS = 5;
+var MAX_STEPS = 8;
 var HISTORY_CAP = 60;
 var CONTEXT_CAP = 12;
 var LIST_CAP = 100;
@@ -637,6 +637,11 @@ function systemPrompt() {
     }
     lines.push('');
   }
+  lines.push('Work agentically: break multi-part requests into steps, ' +
+    'call tools one stage at a time when later steps depend on earlier ' +
+    'results, check each tool result, and keep going until the whole ' +
+    'request is done - do not stop after the first tool if more remains. ' +
+    'Verify with a read tool (list/get) when it matters.');
   lines.push('Tools: notes/todos/memory/clock/calc/battery run on the phone' +
     (companionBase()
       ? '; pc_stats, web_fetch, file_list, file_read run on the companion PC'
@@ -677,12 +682,18 @@ function historyById(idValue) {
   return null;
 }
 
+function setAgentStatus(text) {
+  var el = id('status');
+  if (el) { el.textContent = text; el.className = 'ok'; }
+}
 function agentStep(working, step) {
+  setAgentStatus('thinking · step ' + (step + 1) + '/' + MAX_STEPS);
   modelCall(working, toolDefs(!!companionBase()), 90000,
     function (err, msg) {
       if (err) {
         busy = false;
         pendingSpeak = false;
+        checkStatus();
         pushHistory('error', 'KaiClaw could not reach the model: ' + err);
         return;
       }
@@ -691,12 +702,13 @@ function agentStep(working, step) {
       if (calls.length && step < MAX_STEPS) {
         working.push({ role: 'assistant', content: msg.content || '',
                        tool_calls: calls });
-        runCalls(calls, 0, working, function () {
+        runCalls(calls, 0, working, step, function () {
           agentStep(working, step + 1);
         });
         return;
       }
       busy = false;
+      checkStatus();
       var reply = trim(msg.content);
       if (!reply && calls.length) {
         reply = '(stopped after ' + MAX_STEPS + ' tool steps)';
@@ -711,7 +723,7 @@ function agentStep(working, step) {
       pendingSpeak = false;
     });
 }
-function runCalls(calls, index, working, done) {
+function runCalls(calls, index, working, step, done) {
   if (index >= calls.length) { return done(); }
   var call = calls[index];
   var fn = (call && call.function) || {};
@@ -719,10 +731,11 @@ function runCalls(calls, index, working, done) {
   var args = {};
   try { args = JSON.parse(fn.arguments || '{}'); } catch (e) { args = {}; }
   executeTool(dotted, args, function (result) {
-    pushHistory('tool', '⚙ ' + dotted + ' → ' + capText(result, 160));
+    pushHistory('tool', '⚙ [' + (step + 1) + '] ' + dotted + ' → ' +
+      capText(result, 160));
     working.push({ role: 'tool', tool_call_id: call.id || ('call_' + index),
                    content: capText(result, 4000) });
-    runCalls(calls, index + 1, working, done);
+    runCalls(calls, index + 1, working, step, done);
   });
 }
 /* User entry already in history; run the loop over the conversation. */
