@@ -47,7 +47,7 @@ class SourceTreeTests(unittest.TestCase):
         manifest = json.loads((APP / "manifest.webapp").read_text("utf-8"))
         self.assertEqual(manifest["name"], "KaiClaw")
         self.assertLessEqual(len(manifest["name"]), 8)
-        self.assertEqual(manifest["version"], "0.4.0")
+        self.assertEqual(manifest["version"], "0.4.1")
         # Privileged so systemXHR/mozSystem can call Cloudflare directly.
         self.assertEqual(manifest["type"], "privileged")
         self.assertEqual(manifest["launch_path"], "/index.html")
@@ -101,7 +101,7 @@ class SourceTreeTests(unittest.TestCase):
         self.assertIn("Import kaiclaw.json (internal / SD)", html)
         self.assertIn('id="import-status"', html)
         self.assertIn("Made by Darshan", html)
-        self.assertIn("KaiClaw v0.4.0", html)
+        self.assertIn("KaiClaw v0.4.1", html)
         self.assertIn("Schedules (Enter cancels)", html)
         self.assertIn("Camera: # key", html)
         self.assertIn("Credits", html)

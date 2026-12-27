@@ -1659,17 +1659,35 @@ function askVision(question, dataUrl, cb) {
   photoCache[entry.id] = dataUrl;
   renderHistory();
   setVoiceStatus('Looking at the photo...');
-  directChatPayload(visionPayload(question, dataUrl), 90000,
-    function (err, msg) {
-      if (err) {
-        setVoiceStatus('Vision failed: ' + err);
-        cb('error: vision model failed - ' + err);
-        return;
-      }
-      var answer = trim(msg && msg.content);
-      setVoiceStatus('Photo answered.');
-      cb(answer || 'error: vision model returned an empty answer');
-    });
+  (function attempt(agreed) {
+    directChatPayload(visionPayload(question, dataUrl), 90000,
+      function (err, msg) {
+        if (err && !agreed && /agree/i.test(err)) {
+          /* Meta licence gate: Llama vision refuses until the account
+             submits the prompt "agree" once. Do it, then retry. */
+          setVoiceStatus('Accepting vision model licence...');
+          cfRun(VISION_MODEL, { prompt: 'agree' }, 30000,
+            function (agreeErr) {
+              if (agreeErr) {
+                setVoiceStatus('Vision licence failed: ' + agreeErr);
+                cb('error: vision model needs licence agreement and ' +
+                  'submitting "agree" failed - ' + agreeErr);
+                return;
+              }
+              attempt(true);
+            });
+          return;
+        }
+        if (err) {
+          setVoiceStatus('Vision failed: ' + err);
+          cb('error: vision model failed - ' + err);
+          return;
+        }
+        var answer = trim(msg && msg.content);
+        setVoiceStatus('Photo answered.');
+        cb(answer || 'error: vision model returned an empty answer');
+      });
+  })(false);
 }
 /* # key: manual camera, answer lands as a normal assistant reply. */
 function manualCamera() {
