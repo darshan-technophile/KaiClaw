@@ -5,13 +5,14 @@ loop, memory, notes, todos and tools run on the phone; the model is called
 directly from the device over HTTPS. No PC or home server is required.
 
 Inspired by [PicoClaw](https://github.com/sipeed/picoclaw); original code,
-no affiliation. Hardware-verified on a Jio F90M running GerdaOS
-(KaiOS 2.5): direct mode, tool calls and voice notes confirmed on device.
+no affiliation. Current version: v0.4.1. Hardware-verified on a Jio F90M
+running GerdaOS (KaiOS 2.5): direct mode, tool calls, voice notes and
+camera confirmed on device.
 
-![KaiClaw chat: live model reply with tool trace](docs/screenshots/chat.svg)
-![KaiClaw settings: direct Cloudflare mode](docs/screenshots/settings.svg)
-![KaiClaw credits screen](docs/screenshots/credits.svg)
+![KaiClaw chat: numbered agent-loop tool traces](docs/screenshots/chat.svg)
+![KaiClaw camera viewfinder](docs/screenshots/camera.svg)
 ![KaiClaw schedules on the Notes screen](docs/screenshots/schedule.svg)
+![KaiClaw settings: direct Cloudflare mode](docs/screenshots/settings.svg)
 
 ## Features
 
@@ -19,8 +20,10 @@ no affiliation. Hardware-verified on a Jio F90M running GerdaOS
   (privileged app, `systemXHR`/`mozSystem`), using a scoped token stored
   in the app's localStorage. Default model `@cf/openai/gpt-oss-20b`
   (Workers Free plan, function calling).
-- **Agent loop on-device** — up to 8 tool steps per message, with a
-  visible trace (`⚙ todo.add → todo added (#1): buy milk`).
+- **Agent loop on-device** — up to 8 tool steps per message. The header
+  shows the current step (`thinking · step 2/8`) and each tool call is
+  traced with its step number (`⚙ [1] schedule.add → scheduled (#1) …`,
+  `⚙ [2] todo.list → 1. [ ] buy milk`).
 - **Local tools** — `note.add/list`, `todo.add/list/done`,
   `memory.set/get`, `clock.now`, `calc` (safe parser, no `eval`),
   `battery`, `schedule.add/list/cancel`, `camera.look`. Notes, todos and
@@ -34,7 +37,9 @@ no affiliation. Hardware-verified on a Jio F90M running GerdaOS
 - **Camera** — ask KaiClaw to look at something, or press `#` in Chat.
   A viewfinder opens; Enter captures. The photo (downscaled to 640px)
   is answered by `@cf/meta/llama-3.2-11b-vision-instruct` on the Free
-  plan. The thumbnail is session only.
+  plan; the Meta licence "agree" prompt is submitted automatically on
+  first use. The thumbnail is session only.
+  ([vision answer screenshot](docs/screenshots/vision.svg))
 - **Voice notes** — record in chat, transcribed by Whisper
   (`@cf/openai/whisper-large-v3-turbo`), answered by the agent, and
   spoken back with Aura-2 (`@cf/deepgram/aura-2-en`). Every reply has a
@@ -175,3 +180,5 @@ Made by **Darshan** ([@darsh.ml](https://instagram.com/darsh.ml) ·
 [darshan-technophile](https://github.com/darshan-technophile)).
 Thanks to the BananaHackers and GerdaOS communities. MIT licensed; see
 `LICENSE`.
+
+![KaiClaw credits screen](docs/screenshots/credits.svg)

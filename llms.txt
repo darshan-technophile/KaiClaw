@@ -13,7 +13,8 @@
   XMLHttpRequest for Gecko 48) and calls Cloudflare Workers AI directly
   via mozSystem XHR: build prompt (soul + memory summary + last ~12
   messages), call @cf/openai/gpt-oss-20b (reasoning_effort low), execute
-  tools, feed results back, max 8 steps, visible tool trace.
+  tools, feed results back, max 8 steps, numbered tool trace
+  (step shown in header). Current version v0.4.1.
 - Cloudflare Account ID + Workers-AI-scoped token are entered in Settings
   or imported from kaiclaw.json on the SD card (see kaiclaw.example.json;
   delete the file after import), stored only in app localStorage. The
@@ -37,8 +38,11 @@
 - Camera (v0.4.0): camera.look tool and # key; viewfinder via
   mozGetUserMedia video (camera + video-capture permissions), Enter to
   capture, downscaled to 640px JPEG, answered by
-  @cf/meta/llama-3.2-11b-vision-instruct via image_url data URL;
+  @cf/meta/llama-3.2-11b-vision-instruct via image_url data URL
+  (Meta licence "agree" prompt auto-submitted on first use, v0.4.1);
   MozActivity pick fallback. Thumbnail session-only.
+- Screenshots: docs/screenshots/{chat,camera,schedule,settings,vision,credits}.svg
+  (SVG-embedded PNGs, 240x320).
 - On-phone tools: note.add/list, todo.add/list/done, memory.set/get,
   clock.now, calc (safe parser, no eval), battery, schedule.*, camera.look.
   Data in localStorage.
